@@ -113,6 +113,7 @@
   ("M-g g"   . consult-goto-line)
   ("C-s"     . consult-line)
   ("C-c f"   . consult-find)
+  ("C-c s" . consult-line-multi)
   ("C-c g"   . consult-ripgrep))
 
 (custom-set-variables
@@ -121,8 +122,9 @@
  ;; Your init file should contain only one such instance.
  ;; If there is more than one, they won't work right.
  '(package-selected-packages
-   '(consult doom-modeline ef-themes nerd-icons orderless pdf-tools
-	     vertico vterm)))
+   '(cape consult corfu corfu-terminal doom-modeline ef-themes
+	  flymake-ruff gptel nerd-icons orderless org-bullets
+	  pdf-tools pet vertico vterm)))
 (custom-set-faces
  ;; custom-set-faces was added by Custom.
  ;; If you edit it by hand, you could mess it up, so be careful.
@@ -214,3 +216,149 @@
         doom-modeline-bar-width 4
         doom-modeline-icon t
         doom-modeline-buffer-file-name-style 'truncate-upto-project))
+
+;; ─────────────────────────────────────────
+;; ORG-MODE
+;; ─────────────────────────────────────────
+
+(use-package org
+  :bind
+  ("C-c a" . org-agenda)
+  ("C-c c" . org-capture)    ; worth adding now — we'll use this later
+  :hook
+  (org-mode . variable-pitch-mode)
+  (org-mode . visual-line-mode)
+  ;; Use variable-pitch font in org buffers (prose feels better)
+  (org-mode . variable-pitch-mode)
+  ;; Word wrap at window edge
+  (org-mode . visual-line-mode)
+  :config
+  ;; Where your org files live — create this directory
+  (setq org-directory "~/Documents/org")
+
+  ;; Files the agenda searches for TODOs and schedules
+  (setq org-agenda-files '("~/Documents/org"))
+
+  ;; Custom TODO states — the text after | are DONE states
+  (setq org-todo-keywords
+        '((sequence "TODO" "IN-PROGRESS" "WAITING" "|" "DONE" "CANCELLED")))
+
+  ;; Log a timestamp when you mark something DONE
+  (setq org-log-done 'time)
+
+  ;; Indent content under headings visually
+  (setq org-startup-indented t)
+
+  ;; Start files with all headings collapsed
+  (setq org-startup-folded t)
+
+  ;; Allow heading links to work across files
+  (setq org-id-link-to-org-use-id t)
+  ;; Capture templates
+  (setq org-capture-templates
+        '(("t" "Todo" entry
+           (file+headline "~/Documents/org/inbox.org" "Tasks")
+           "* TODO %?\n  %U\n")
+
+          ("n" "Note" entry
+           (file+headline "~/Documents/org/inbox.org" "Notes")
+           "* %?\n  %U\n")
+
+          ("c" "Chat" entry
+           (file+datetree "~/Documents/org/chats.org")
+           "* %?\n  %U\n"))))
+
+;; Better looking bullets (optional but nice with light themes)
+(use-package org-bullets
+  :hook (org-mode . org-bullets-mode))
+
+;; ─────────────────────────────────────────
+;; GPTEL — LLM chat interface
+;; ─────────────────────────────────────────
+
+(use-package gptel
+  :config
+  (setq gptel-backend
+        (gptel-make-anthropic "Claude"
+          :stream t
+          :key (lambda ()
+                 (auth-source-pick-first-password
+                  :host "api.anthropic.com"
+                  :user "apikey"))))
+  (setq gptel-model 'claude-sonnet-4-5)
+  (setq gptel-default-system-prompt
+        "You are a helpful assistant. Be concise and precise.")
+  (setq gptel-org-branching-context t)
+  ;; Use non-heading prefixes so they don't interfere with org tree structure
+  (setf (alist-get 'org-mode gptel-prompt-prefix-alist) "@user\n")
+  (setf (alist-get 'org-mode gptel-response-prefix-alist) "@assistant\n")
+  ;; Set keybindings explicitly outside :bind
+  ;; to avoid <return> parsing issues
+ (global-set-key (kbd "C-c RET") 'gptel-send)
+ (global-set-key (kbd "C-c C-<return>") 'gptel-menu)
+ (add-hook 'org-mode-hook
+          (lambda ()
+            (local-set-key (kbd "C-c RET") 'gptel-send)
+            (when (and buffer-file-name
+                       (string-prefix-p
+                        (expand-file-name "~/Documents/org/chats/")
+                        buffer-file-name))
+              (gptel-mode 1)))))
+
+;; ─────────────────────────────────────────
+;; PYTHON DEVELOPMENT
+;; ─────────────────────────────────────────
+
+;; pet — automatically detects the correct Python interpreter
+;; and virtual environment for each project
+(use-package pet
+  :config
+  (add-hook 'python-base-mode-hook 'pet-mode -10))
+
+;; corfu — in-buffer completion popup
+(use-package corfu
+  :init
+  (global-corfu-mode)
+  :config
+  (setq corfu-auto t                 ; show completions automatically
+        corfu-auto-delay 0.2         ; wait 0.2s before showing popup
+        corfu-auto-prefix 2          ; start completing after 2 characters
+        corfu-cycle t                ; cycle through candidates
+        corfu-preselect 'prompt      ; don't auto-select first candidate
+        corfu-quit-no-match t))      ; hide popup if no matches
+
+;; corfu in terminal (vterm etc)
+(use-package corfu-terminal
+  :after corfu
+  :config
+  (unless (display-graphic-p)
+    (corfu-terminal-mode +1)))
+
+;; cape — adds extra completion sources to corfu
+;; file paths, elisp symbols, dictionary words etc
+(use-package cape
+  :init
+  (add-to-list 'completion-at-point-functions #'cape-file)
+  (add-to-list 'completion-at-point-functions #'cape-dabbrev))
+
+;; eglot — built-in LSP client
+(use-package eglot
+  :hook
+  (python-mode . eglot-ensure)
+  (python-ts-mode . eglot-ensure)
+  :config
+  ;; Use pyright as the Python language server
+  (add-to-list 'eglot-server-programs
+               '((python-mode python-ts-mode) . ("pyright-langserver" "--stdio")))
+  ;; Don't log LSP events — keeps things fast
+  (setq eglot-events-buffer-size 0)
+  ;; Shutdown server after killing last managed buffer
+  (setq eglot-autoshutdown t)
+  ;; Use ruff for formatting via eglot
+  (add-hook 'python-mode-hook
+          (lambda ()
+            (add-hook 'before-save-hook 'eglot-format-buffer nil t))))
+
+;; ruff — fast Python linter and formatter
+(use-package flymake-ruff
+  :hook (python-mode . flymake-ruff-load))
