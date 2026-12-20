@@ -34,6 +34,9 @@
 ;; Disable the startup splash screen
 (setq inhibit-startup-message t)
 
+;; Start with a blank *scratch* buffer — no default explanatory text
+(setq initial-scratch-message nil)
+
 ;; Disable the menu bar (you can re-enable if you prefer)
 ;; (menu-bar-mode -1)
 
@@ -110,6 +113,7 @@
   :bind
   ("C-x b"   . consult-buffer)
   ("C-x C-r" . consult-recent-file)
+  ("M-y"     . consult-yank-pop)
   ("M-g g"   . consult-goto-line)
   ("C-s"     . consult-line)
   ("C-c f"   . consult-find)
@@ -319,6 +323,36 @@
 ;; Better looking bullets (optional but nice with light themes)
 (use-package org-bullets
   :hook (org-mode . org-bullets-mode))
+
+;; ─────────────────────────────────────────
+;; MARKDOWN
+;; ─────────────────────────────────────────
+
+;; Added 20 Dec 2026 at Ranga's request: Markdown is his format for
+;; logs and notes (org-mode is not being used). markdown-mode is not
+;; built into Emacs (<=30), so this is the package that makes .md
+;; files highlight, fold and edit properly. gfm-mode (GitHub
+;; flavoured) is used for README.md files; gfm-mode is derived from
+;; markdown-mode, so the markdown-mode hooks below apply to it too.
+(use-package markdown-mode
+  :mode (("README\\.md\\'" . gfm-mode)
+         ("\\.md\\'" . markdown-mode)
+         ("\\.markdown\\'" . markdown-mode))
+  :hook
+  ;; Same prose treatment as org-mode in this file:
+  ;; proportional font + soft wrap.
+  (markdown-mode . variable-pitch-mode)
+  (markdown-mode . visual-line-mode)
+  :config
+  ;; Bigger headings, like org's look
+  (setq markdown-header-scaling t)
+  ;; Highlight fenced code blocks in their own language
+  (setq markdown-fontify-code-blocks-natively t)
+  ;; Use pandoc for export/preview (C-c C-c e / C-c C-c p / C-c C-c l)
+  ;; only if it is actually installed — otherwise markdown-mode's
+  ;; export would error out. Install with: brew install pandoc
+  (when (executable-find "pandoc")
+    (setq markdown-command "pandoc")))
 
 ;; ─────────────────────────────────────────
 ;; GPTEL — LLM chat interface
