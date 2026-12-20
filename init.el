@@ -121,10 +121,7 @@
  ;; If you edit it by hand, you could mess it up, so be careful.
  ;; Your init file should contain only one such instance.
  ;; If there is more than one, they won't work right.
- '(package-selected-packages
-   '(cape consult corfu corfu-terminal doom-modeline ef-themes
-	  flymake-ruff gptel nerd-icons orderless org-bullets
-	  pdf-tools pet vertico vterm)))
+ '(package-selected-packages nil))
 (custom-set-faces
  ;; custom-set-faces was added by Custom.
  ;; If you edit it by hand, you could mess it up, so be careful.
@@ -132,6 +129,17 @@
  ;; If there is more than one, they won't work right.
  )
 
+(recentf-mode 1)
+
+(setq recentf-max-saved-items 200)   ;; how many files to remember
+(setq recentf-auto-cleanup 'never)   ;; disable automatic cleanup (can be slow)
+
+;; Optional: exclude some noisy files
+(setq recentf-exclude
+      '("/tmp/"
+        "/ssh:"
+        "\\.cache"
+        "\\.git/"))
 ;; ─────────────────────────────────────────
 ;; DIRED
 ;; ─────────────────────────────────────────
@@ -169,13 +177,55 @@
   :magic ("%PDF" . pdf-view-mode)
   :config
   (pdf-tools-install :no-query)
-  (setq-default pdf-view-display-size 'fit-page)
+  (setq-default pdf-view-display-size 'fit-width)
   (setq pdf-view-resize-factor 1.1)
-  ;; Disable incompatible modes in pdf-view-mode
+;;  Disable incompatible modes in pdf-view-mode
   (add-hook 'pdf-view-mode-hook
             (lambda ()
               (display-line-numbers-mode -1)
               (hl-line-mode -1))))
+
+;; (use-package openwith
+;;   :config
+;;   (setq openwith-associations
+;;         '(("\\.pdf\\'" "open" (file))))
+;;   (openwith-mode 1))
+
+(use-package pdf-view-restore
+  :after pdf-tools
+  :config
+  (add-hook 'pdf-view-mode-hook 'pdf-view-restore-mode)
+  ;; Where to store the position data
+  (setq pdf-view-restore-filename
+        (expand-file-name ".pdf-view-restore" user-emacs-directory)))
+
+(add-hook 'pdf-view-mode-hook
+          (lambda ()
+            (local-set-key (kbd "C-s") #'isearch-forward)))
+
+;; Keep your existing pdf-tools config as-is, then add:
+
+;; Generic "open externally" function
+(defun my/open-file-externally ()
+  "Open the current file (or Dired file at point) in the system viewer."
+  (interactive)
+  (let ((file (cond
+               ;; In Dired: get the file under the cursor
+               ((derived-mode-p 'dired-mode)
+                (dired-get-file-for-visit))
+               ;; In a regular buffer: get the file it's visiting
+               (buffer-file-name buffer-file-name)
+               (t (user-error "No file associated with this buffer")))))
+    (cond
+     ((eq system-type 'darwin)
+      (start-process "open-external" nil "open" file))
+     ((eq system-type 'gnu/linux)
+      (start-process "open-external" nil "xdg-open" file))
+     (t (user-error "Unsupported system type")))))
+
+;; Bind it — C-c o for "open"
+(global-set-key (kbd "C-c o") #'my/open-file-externally)
+
 ;; ─────────────────────────────────────────
 ;; FONT
 ;; ─────────────────────────────────────────
@@ -226,11 +276,9 @@
   ("C-c a" . org-agenda)
   ("C-c c" . org-capture)    ; worth adding now — we'll use this later
   :hook
+  ;; ★ CHANGED: these two hooks were listed twice — harmless, but noise.
+  ;; variable-pitch = proportional font for prose; visual-line = soft wrap.
   (org-mode . variable-pitch-mode)
-  (org-mode . visual-line-mode)
-  ;; Use variable-pitch font in org buffers (prose feels better)
-  (org-mode . variable-pitch-mode)
-  ;; Word wrap at window edge
   (org-mode . visual-line-mode)
   :config
   ;; Where your org files live — create this directory
@@ -285,25 +333,104 @@
                  (auth-source-pick-first-password
                   :host "api.anthropic.com"
                   :user "apikey"))))
-  (setq gptel-model 'claude-sonnet-4-5)
-  (setq gptel-default-system-prompt
+  ;; ★ CHANGED: bumped model a generation (claude-sonnet-4-5 still works).
+  (setq gptel-model 'claude-sonnet-4-6)
+  ;; ★ CHANGED: `gptel-default-system-prompt' is not a real gptel variable —
+  ;; the old line silently did nothing. The system prompt actually lives in
+  ;; `gptel-directives' under the `default' key:
+  (setf (alist-get 'default gptel-directives)
         "You are a helpful assistant. Be concise and precise.")
   (setq gptel-org-branching-context t)
   ;; Use non-heading prefixes so they don't interfere with org tree structure
   (setf (alist-get 'org-mode gptel-prompt-prefix-alist) "@user\n")
-  (setf (alist-get 'org-mode gptel-response-prefix-alist) "@assistant\n")
-  ;; Set keybindings explicitly outside :bind
-  ;; to avoid <return> parsing issues
- (global-set-key (kbd "C-c RET") 'gptel-send)
- (global-set-key (kbd "C-c C-<return>") 'gptel-menu)
- (add-hook 'org-mode-hook
-          (lambda ()
-            (local-set-key (kbd "C-c RET") 'gptel-send)
-            (when (and buffer-file-name
-                       (string-prefix-p
-                        (expand-file-name "~/Documents/org/chats/")
-                        buffer-file-name))
-              (gptel-mode 1)))))
+  (setf (alist-get 'org-mode gptel-response-prefix-alist) "@assistant\n"))
+
+
+;; Create prefix
+(define-prefix-command 'my/gptel-map)
+(global-set-key (kbd "C-c l") 'my/gptel-map)
+
+;; Core commands
+(define-key my/gptel-map (kbd "s") #'gptel-send)     ;; send region/buffer
+(define-key my/gptel-map (kbd "b") #'gptel)          ;; open chat buffer
+
+;; Quick prompt helpers
+(defun my/gptel--region-or-buffer ()
+  (if (use-region-p)
+      (buffer-substring-no-properties (region-beginning) (region-end))
+    (buffer-substring-no-properties (point-min) (point-max))))
+
+(defun my/gptel-explain (beg end)
+  (interactive "r")
+  (gptel-request
+   (format "Explain this code clearly and concisely:\n\n%s"
+           (buffer-substring-no-properties beg end))))
+
+(defun my/gptel-review (beg end)
+  (interactive "r")
+  (gptel-request
+   (format "Review this code. Point out bugs, inefficiencies, and improvements:\n\n%s"
+           (buffer-substring-no-properties beg end))))
+
+(defun my/gptel-refactor (beg end)
+  (interactive "r")
+  (gptel-request
+   (format "Refactor this code for clarity and performance. Return only code:\n\n%s"
+           (buffer-substring-no-properties beg end))))
+
+(defun my/gptel-doc (beg end)
+  (interactive "r")
+  (gptel-request
+   (format "Write clear documentation/comments for this code:\n\n%s"
+           (buffer-substring-no-properties beg end))))
+
+;; Bind helpers
+(define-key my/gptel-map (kbd "e") #'my/gptel-explain)
+(define-key my/gptel-map (kbd "r") #'my/gptel-review)
+(define-key my/gptel-map (kbd "f") #'my/gptel-refactor)
+(define-key my/gptel-map (kbd "d") #'my/gptel-doc)
+
+;; Optional: replace region with response (very useful)
+;; ★ CHANGED: the old version stored plain buffer positions, then deleted
+;; that region whenever the (asynchronous) response arrived. If you had
+;; typed anything earlier in the buffer while waiting, it deleted the wrong
+;; text. Markers move with edits, so this version is safe.
+(defun my/gptel-replace (beg end prompt)
+  (interactive "r\nsPrompt: ")
+  (let ((text (buffer-substring-no-properties beg end))
+        (mbeg (copy-marker beg))
+        (mend (copy-marker end)))
+    (gptel-request
+     (format "%s\n\n%s" prompt text)
+     :callback
+     (lambda (response _info)
+       (when (stringp response)
+         (with-current-buffer (marker-buffer mbeg)
+           (save-excursion
+             (goto-char mbeg)
+             (delete-region mbeg mend)
+             (insert response)))
+         (set-marker mbeg nil)
+         (set-marker mend nil))))))
+
+(define-key my/gptel-map (kbd "x") #'my/gptel-replace)
+
+;;; Resulting keys:
+;; C-c l s → send
+;; C-c l b → chat buffer
+;; C-c l e → explain
+;; C-c l r → review
+;; C-c l f → refactor
+;; C-c l d → document
+;; C-c l x → replace region with custom prompt
+ ;; (add-hook 'org-mode-hook
+ ;;          (lambda ()
+ ;;            (local-set-key (kbd "C-c RET") 'gptel-send)
+ ;;            (when (and buffer-file-name
+ ;;                       (string-prefix-p
+ ;;                        (expand-file-name "~/Documents/org/chats/")
+ ;;                        buffer-file-name))
+ ;;              (gptel-mode 1)))))
 
 ;; ─────────────────────────────────────────
 ;; PYTHON DEVELOPMENT
@@ -344,21 +471,57 @@
 ;; eglot — built-in LSP client
 (use-package eglot
   :hook
-  (python-mode . eglot-ensure)
-  (python-ts-mode . eglot-ensure)
+  ;; python-base-mode covers BOTH python-mode and python-ts-mode.
+  ;; ★ CHANGED: Emacs 30 opens .py files in python-ts-mode (tree-sitter)
+  ;; when the grammar is installed, so hooking only python-mode meant
+  ;; half this config never fired.
+  (python-base-mode . eglot-ensure)
   :config
   ;; Use pyright as the Python language server
   (add-to-list 'eglot-server-programs
                '((python-mode python-ts-mode) . ("pyright-langserver" "--stdio")))
-  ;; Don't log LSP events — keeps things fast
-  (setq eglot-events-buffer-size 0)
+  ;; ★ CHANGED: eglot-events-buffer-size is obsolete in Emacs 30
+  (setq eglot-events-buffer-config '(:size 0 :format full))
   ;; Shutdown server after killing last managed buffer
-  (setq eglot-autoshutdown t)
-  ;; Use ruff for formatting via eglot
-  (add-hook 'python-mode-hook
-          (lambda ()
-            (add-hook 'before-save-hook 'eglot-format-buffer nil t))))
+  (setq eglot-autoshutdown t))
+  ;; ★ CHANGED: removed the before-save eglot-format-buffer hook.
+  ;; pyright has NO formatter — that hook errored on every save.
+  ;; Formatting is now handled by apheleia + ruff below.
 
-;; ruff — fast Python linter and formatter
+;; ★ CHANGED (new): apheleia runs `ruff format` (+ import sorting) on save.
+(use-package apheleia
+  :hook (python-base-mode . apheleia-mode)
+  :config
+  (setf (alist-get 'python-mode apheleia-mode-alist) '(ruff-isort ruff))
+  (setf (alist-get 'python-ts-mode apheleia-mode-alist) '(ruff-isort ruff)))
+
+;; ruff — fast Python linter
+;; ★ CHANGED: eglot takes over diagnostics in buffers it manages, which
+;; silently disabled flymake-ruff. Loading it from eglot-managed-mode-hook
+;; (the documented fix) makes ruff lint warnings appear alongside pyright's.
 (use-package flymake-ruff
-  :hook (python-mode . flymake-ruff-load))
+  :hook (eglot-managed-mode . flymake-ruff-load))
+
+;; setting tab indents
+
+(setq-default indent-tabs-mode nil)
+
+;; ★ CHANGED: python-base-mode-hook so this also applies in python-ts-mode
+(add-hook 'python-base-mode-hook
+  (lambda ()
+    (setq python-indent-offset 4)))
+;; ─────────────────────────────────────────
+;; SPELL CHECKING
+;; ─────────────────────────────────────────
+
+;; Use aspell as the spell checker backend
+(setq ispell-program-name "aspell")
+(setq ispell-extra-args '("--sug-mode=ultra" "--lang=en_GB"))
+
+;; Enable flyspell in org-mode and text modes automatically
+(add-hook 'org-mode-hook 'flyspell-mode)
+(add-hook 'text-mode-hook 'flyspell-mode)
+
+;; Enable flyspell for comments and strings in code
+;; ★ CHANGED: python-base-mode-hook, same reason as above
+(add-hook 'python-base-mode-hook 'flyspell-prog-mode)
